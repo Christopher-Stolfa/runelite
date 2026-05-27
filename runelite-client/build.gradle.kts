@@ -45,9 +45,14 @@ java {
 }
 
 dependencies {
-    api("net.runelite:runelite-api:${project.version}")
-    implementation(project(":jshell"))
-    runtimeOnly("net.runelite:injected-client:${project.version}")
+	api("net.runelite:runelite-api:${project.version}")
+	implementation(project(":jshell"))
+	runtimeOnly("net.runelite:injected-client:${project.version}")
+
+	implementation(libs.anthropic.java) {
+		// RuneLite pins slf4j-api 1.7.x for its logback binding; the SDK pulls 2.x transitively.
+		exclude("org.slf4j", "slf4j-api")
+	}
 
     api(libs.rl.http.api)
     api(libs.rl.discord)

@@ -52,18 +52,12 @@ class ThinkingPanel extends JPanel
 	private static final int ROW_GAP = 4;
 	private static final float BUBBLE_WIDTH_RATIO = 0.95f;
 
-	private static final String[] DUMMY_STEPS = {
-		"Reading project files...",
-		"Searching prior context...",
-		"Drafting response...",
-		"Reviewing answer...",
-	};
-
 	private final SpinnerIcon spinner = new SpinnerIcon(12);
 	private final JLabel chevron;
 	private final JLabel statusLabel;
 	private final JLabel spinnerLabel;
 	private final JPanel body;
+	private final Font stepFont;
 	private boolean expanded = true;
 
 	ThinkingPanel()
@@ -119,15 +113,7 @@ class ThinkingPanel extends JPanel
 		body.setOpaque(false);
 		body.setBorder(new EmptyBorder(6, 4, 0, 0));
 
-		Font stepFont = FontManager.getRunescapeSmallFont().deriveFont(Font.ITALIC);
-		for (String step : DUMMY_STEPS)
-		{
-			JLabel stepLabel = new JLabel("\u2022  " + step);
-			stepLabel.setFont(stepFont);
-			stepLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
-			stepLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-			body.add(stepLabel);
-		}
+		stepFont = FontManager.getRunescapeSmallFont().deriveFont(Font.ITALIC);
 
 		container.add(header, BorderLayout.NORTH);
 		container.add(body, BorderLayout.CENTER);
@@ -188,5 +174,20 @@ class ThinkingPanel extends JPanel
 	{
 		stopAnimation();
 		statusLabel.setText("Thought");
+	}
+
+	/**
+	 * Append a live reasoning step (e.g. a tool call or its result) to the body.
+	 * Safe to call repeatedly; intended for use from the EDT.
+	 */
+	void addStep(String text)
+	{
+		JLabel step = new JLabel("\u2022  " + text);
+		step.setFont(stepFont);
+		step.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		step.setAlignmentX(Component.LEFT_ALIGNMENT);
+		body.add(step);
+		revalidate();
+		repaint();
 	}
 }

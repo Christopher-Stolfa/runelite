@@ -24,6 +24,7 @@
  */
 package net.runelite.client.plugins.runellm;
 
+import com.anthropic.models.messages.MessageParam;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -33,6 +34,10 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import javax.inject.Inject;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -48,37 +53,43 @@ import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
 import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingUtilities;
-import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
+import net.runelite.client.config.ConfigManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.PluginPanel;
 
 class RuneLlmPanel extends PluginPanel
 {
-	private static final int DUMMY_RESPONSE_DELAY_MS = 1800;
 	private static final String SEND_TEXT = "Send";
 	private static final String STOP_TEXT = "Stop";
-	private static final String[] MODELS = {
-		"gpt-5 (placeholder)",
-		"claude-4-opus (placeholder)",
-		"gemini-2-pro (placeholder)",
-		"local: llama-3 (placeholder)",
-	};
 
 	private final JPanel chatHistoryPanel = new JPanel();
 	private final JScrollPane chatScrollPane;
 	private final JTextArea promptArea = new JTextArea(3, 20);
-	private final JComboBox<String> modelCombo = new JComboBox<>(MODELS);
+	private final JComboBox<RuneLlmConfig.ClaudeModel> modelCombo =
+		new JComboBox<>(RuneLlmConfig.ClaudeModel.values());
 	private final JButton sendButton = new JButton(SEND_TEXT);
 	private final JButton stopButton = new JButton(STOP_TEXT);
 	private final SpinnerIcon sendSpinner = new SpinnerIcon();
 
-	private Timer pendingResponseTimer;
-	private ThinkingPanel currentThinkingPanel;
+	private final List<MessageParam> history = new ArrayList<>();
 
-	RuneLlmPanel()
+	private final ClaudeService claudeService;
+	private final ConfigManager configManager;
+	private final RuneLlmConfig config;
+
+	private CompletableFuture<Void> pendingChat;
+	private ThinkingPanel currentThinkingPanel;
+	private boolean loading;
+
+	@Inject
+	RuneLlmPanel(ClaudeService claudeService, ConfigManager configManager, RuneLlmConfig config)
 	{
 		super(false);
+		this.claudeService = claudeService;
+		this.configManager = configManager;
+		this.config = config;
+
 		setLayout(new BorderLayout());
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		setBorder(new EmptyBorder(8, 8, 8, 8));
@@ -87,8 +98,6 @@ class RuneLlmPanel extends PluginPanel
 		chatHistoryPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
 		chatHistoryPanel.setBorder(new EmptyBorder(0, 0, 8, 0));
 
-		// BoxLayout needs a wrapper that anchors content to the top so bubbles
-		// don't get vertically centered when the chat is short.
 		JPanel chatAnchor = new JPanel(new BorderLayout());
 		chatAnchor.setBackground(ColorScheme.DARK_GRAY_COLOR);
 		chatAnchor.add(chatHistoryPanel, BorderLayout.NORTH);
@@ -104,14 +113,22 @@ class RuneLlmPanel extends PluginPanel
 
 		sendSpinner.setRepaintTarget(sendButton);
 
-		appendAgentMessage("Hi! I'm RuneLLM. Pick a model below and ask me anything.");
+		appendAgentMessage(welcomeMessage());
 	}
 
 	@Override
 	public Dimension getPreferredSize()
 	{
-		// Make the panel taller than the default so the chat area has breathing room.
 		return new Dimension(PluginPanel.PANEL_WIDTH, 520);
+	}
+
+	private String welcomeMessage()
+	{
+		if (config.apiKey() == null || config.apiKey().isEmpty())
+		{
+			return "Hi! I'm RuneLLM. Open the plugin settings cog and paste your Anthropic API key to get started.";
+		}
+		return "Hi! I'm RuneLLM. Ask me anything about Old School RuneScape.";
 	}
 
 	private JPanel buildInputBar()
@@ -129,7 +146,6 @@ class RuneLlmPanel extends PluginPanel
 			BorderFactory.createLineBorder(ColorScheme.BORDER_COLOR),
 			new EmptyBorder(6, 8, 6, 8)));
 
-		// Enter -> send, Shift+Enter -> newline.
 		InputMap im = promptArea.getInputMap(JComponent.WHEN_FOCUSED);
 		im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "rl-send");
 		im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, KeyEvent.SHIFT_DOWN_MASK), "insert-break");
@@ -161,12 +177,20 @@ class RuneLlmPanel extends PluginPanel
 		modelCombo.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		modelCombo.setForeground(ColorScheme.TEXT_COLOR);
 		modelCombo.setFocusable(false);
-		modelCombo.setSelectedIndex(0);
+		modelCombo.setSelectedItem(config.model());
+		modelCombo.addActionListener(e ->
+		{
+			Object sel = modelCombo.getSelectedItem();
+			if (sel instanceof RuneLlmConfig.ClaudeModel && sel != config.model())
+			{
+				configManager.setConfiguration(RuneLlmConfig.GROUP, RuneLlmConfig.KEY_MODEL, sel);
+			}
+		});
 
 		stopButton.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		stopButton.setForeground(ColorScheme.TEXT_COLOR);
 		stopButton.setFocusPainted(false);
-		stopButton.setToolTipText("Reset the loading state and cancel the pending response.");
+		stopButton.setToolTipText("Cancel the in-flight Claude request and reset the chat state.");
 		stopButton.addActionListener(e -> onStop());
 
 		sendButton.setBackground(ColorScheme.BRAND_ORANGE.darker());
@@ -210,9 +234,8 @@ class RuneLlmPanel extends PluginPanel
 
 	private void onSend()
 	{
-		if (isLoading())
+		if (loading)
 		{
-			// Ignore re-entrant sends while a dummy response is pending.
 			return;
 		}
 
@@ -231,18 +254,62 @@ class RuneLlmPanel extends PluginPanel
 		currentThinkingPanel = thinking;
 		appendRow(thinking);
 
-		final String selectedModel = String.valueOf(modelCombo.getSelectedItem());
-		pendingResponseTimer = new Timer(DUMMY_RESPONSE_DELAY_MS, e -> finishWithDummyResponse(selectedModel));
-		pendingResponseTimer.setRepeats(false);
-		pendingResponseTimer.start();
+		final ClaudeService.Listener listener = new ClaudeService.Listener()
+		{
+			@Override
+			public void onThinkingStep(String step)
+			{
+				SwingUtilities.invokeLater(() ->
+				{
+					if (currentThinkingPanel == thinking)
+					{
+						thinking.addStep(step);
+						scrollChatToBottom();
+					}
+				});
+			}
+
+			@Override
+			public void onAssistantMessage(String message)
+			{
+				SwingUtilities.invokeLater(() ->
+				{
+					if (currentThinkingPanel == thinking)
+					{
+						thinking.markFinished();
+						thinking.setExpanded(false);
+						currentThinkingPanel = null;
+					}
+					appendAgentMessage(message);
+					setLoading(false);
+				});
+			}
+
+			@Override
+			public void onError(Throwable t)
+			{
+				SwingUtilities.invokeLater(() ->
+				{
+					if (currentThinkingPanel == thinking)
+					{
+						thinking.markStopped();
+						currentThinkingPanel = null;
+					}
+					appendErrorMessage(t);
+					setLoading(false);
+				});
+			}
+		};
+
+		pendingChat = claudeService.sendChat(history, text, listener);
 	}
 
 	private void onStop()
 	{
-		if (pendingResponseTimer != null)
+		if (pendingChat != null)
 		{
-			pendingResponseTimer.stop();
-			pendingResponseTimer = null;
+			pendingChat.cancel(true);
+			pendingChat = null;
 		}
 
 		if (currentThinkingPanel != null)
@@ -254,30 +321,9 @@ class RuneLlmPanel extends PluginPanel
 		setLoading(false);
 	}
 
-	private void finishWithDummyResponse(String selectedModel)
-	{
-		if (currentThinkingPanel != null)
-		{
-			currentThinkingPanel.markFinished();
-			currentThinkingPanel.setExpanded(false);
-			currentThinkingPanel = null;
-		}
-
-		String reply = "[Dummy] This is where the model response would go.\n"
-			+ "Selected model: " + selectedModel;
-		appendAgentMessage(reply);
-
-		pendingResponseTimer = null;
-		setLoading(false);
-	}
-
-	private boolean isLoading()
-	{
-		return pendingResponseTimer != null;
-	}
-
 	private void setLoading(boolean loading)
 	{
+		this.loading = loading;
 		if (loading)
 		{
 			sendButton.setEnabled(false);
@@ -293,6 +339,7 @@ class RuneLlmPanel extends PluginPanel
 			sendButton.setText(SEND_TEXT);
 			sendButton.setToolTipText(null);
 			sendButton.setEnabled(true);
+			pendingChat = null;
 		}
 	}
 
@@ -304,6 +351,16 @@ class RuneLlmPanel extends PluginPanel
 	private void appendAgentMessage(String text)
 	{
 		appendRow(new ChatBubblePanel(ChatBubblePanel.Alignment.LEFT, text));
+	}
+
+	private void appendErrorMessage(Throwable t)
+	{
+		String msg = t.getMessage();
+		if (msg == null || msg.isEmpty())
+		{
+			msg = t.getClass().getSimpleName();
+		}
+		appendRow(new ChatBubblePanel(ChatBubblePanel.Alignment.LEFT, "Error: " + msg));
 	}
 
 	private void appendRow(Component row)

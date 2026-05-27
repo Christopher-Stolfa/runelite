@@ -25,6 +25,7 @@
 [versions]
 cache = "165"
 
+anthropic = "2.33.0"
 flatlaf = "3.2.5-rl4"
 guice = "4.1.0"
 lombok = "1.18.30"
@@ -36,6 +37,7 @@ antlr = "4.13.1"
 
 [libraries]
 rs-cache = { module = "net.runelite.rs:cache", version.ref = "cache" }
+anthropic-java = { module = "com.anthropic:anthropic-java", version.ref = "anthropic" }
 
 flatlaf-core = { module = "net.runelite:flatlaf", version.ref = "flatlaf" }
 flatlaf-extras = { module = "net.runelite:flatlaf-extras", version.ref = "flatlaf" }

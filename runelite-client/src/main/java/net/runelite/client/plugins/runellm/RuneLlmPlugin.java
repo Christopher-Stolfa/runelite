@@ -24,8 +24,12 @@
  */
 package net.runelite.client.plugins.runellm;
 
+import com.google.inject.Provides;
 import java.awt.image.BufferedImage;
 import javax.inject.Inject;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -42,8 +46,17 @@ public class RuneLlmPlugin extends Plugin
 	@Inject
 	private ClientToolbar clientToolbar;
 
+	@Inject
+	private ClaudeService claudeService;
+
 	private RuneLlmPanel panel;
 	private NavigationButton navButton;
+
+	@Provides
+	RuneLlmConfig provideConfig(ConfigManager configManager)
+	{
+		return configManager.getConfig(RuneLlmConfig.class);
+	}
 
 	@Override
 	protected void startUp() throws Exception
@@ -66,5 +79,18 @@ public class RuneLlmPlugin extends Plugin
 	protected void shutDown() throws Exception
 	{
 		clientToolbar.removeNavigation(navButton);
+	}
+
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (!RuneLlmConfig.GROUP.equals(event.getGroup()))
+		{
+			return;
+		}
+		if (RuneLlmConfig.KEY_API_KEY.equals(event.getKey()))
+		{
+			claudeService.rebuild();
+		}
 	}
 }
